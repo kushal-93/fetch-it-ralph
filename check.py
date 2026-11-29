@@ -28,18 +28,53 @@ GH.headers.update({
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
 
 
+# def cncf_repos():
+#     text = requests.get(LANDSCAPE, timeout=120).text
+#     data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+#     repos = set()
+#     for cat in data["landscape"]:
+#         for sub in cat.get("subcategories", []):
+#             for item in sub.get("items", []):
+#                 if item.get("project") not in MATURITY:
+#                     continue
+#                 m = re.match(r"https://github\.com/([^/]+/[^/]+?)/?$", item.get("repo_url", ""))
+#                 if m:
+#                     repos.add(m.group(1))
+#     return sorted(repos)
+
 def cncf_repos():
     text = requests.get(LANDSCAPE, timeout=120).text
     data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-    repos = set()
+    repos = {}      # "owner/repo" -> (project name, maturity)
+    skipped = []
+    gh_re = r"https://github\.com/([^/]+/[^/]+?)/?$"
+
     for cat in data["landscape"]:
-        for sub in cat.get("subcategories", []):
-            for item in sub.get("items", []):
-                if item.get("project") not in MATURITY:
+        for sub in cat.get("subcategories") or []:
+            for item in sub.get("items") or []:
+                maturity = item.get("project")
+                if maturity not in MATURITY:
                     continue
-                m = re.match(r"https://github\.com/([^/]+/[^/]+?)/?$", item.get("repo_url", ""))
-                if m:
-                    repos.add(m.group(1))
+                name = item.get("name")
+                urls = [item.get("repo_url")]
+                # some multi-repo projects list extra repos here
+                urls += [r.get("repo_url") for r in item.get("additional_repos") or []]
+                found = False
+                for url in urls:
+                    m = re.match(gh_re, url or "")
+                    if m:
+                        repos[m.group(1)] = (name, maturity)
+                        found = True
+                if not found:
+                    skipped.append(f"{name} ({maturity}): repo_url={item.get('repo_url')}")
+
+    print(f"=== {len(repos)} repos being checked ===")
+    for repo, (name, maturity) in sorted(repos.items(), key=lambda kv: (kv[1][1], kv[1][0] or "")):
+        print(f"{maturity:<11} {name}  ->  {repo}")
+    print(f"=== {len(skipped)} projects skipped (no usable GitHub repo_url) ===")
+    for line in skipped:
+        print(line)
+
     return sorted(repos)
 
 
