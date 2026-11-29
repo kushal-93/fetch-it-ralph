@@ -9,6 +9,8 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 
 import requests
 import yaml
@@ -19,6 +21,7 @@ LANGS = {"Go", "Java"}
 SKIP_WORDS = {"test", "tests", "testing", "doc", "docs", "documentation"}
 MAX_ALERTS_PER_RUN = 10
 STATE = Path("state.json")
+FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 GH = requests.Session()
 GH.headers.update({
@@ -96,12 +99,71 @@ def repo_language(repo):
     return _lang_cache[repo]
 
 
+# def notify(repo, issue):
+#     labels = ", ".join(l["name"] for l in issue["labels"]) or "no labels"
+#     title = f"{repo}#{issue['number']}: {issue['title']}"
+#     requests.post(
+#         f"https://ntfy.sh/{NTFY_TOPIC}",
+#         data=f"{labels}".encode(),
+#         headers={
+#             "Title": title.encode("ascii", "ignore").decode()[:200],
+#             "Click": issue["html_url"],
+#             "Tags": "bell",
+#         },
+#         timeout=30,
+#     )
+
+
+# def main():
+#     run_started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+#     if not STATE.exists():
+#         # First run: just set the baseline so we don't alert on the entire backlog.
+#         STATE.write_text(json.dumps({"last_run": run_started}))
+#         print("Initialised state; no alerts on first run.")
+#         return
+#     since = json.loads(STATE.read_text())["last_run"]
+
+#     alerts = []
+#     repos = cncf_repos()
+#     print(f"Checking {len(repos)} repos since {since}")
+#     for repo in repos:
+#         r = GH.get(
+#             f"https://api.github.com/repos/{repo}/issues",
+#             params={"state": "open", "since": since, "sort": "created",
+#                     "direction": "desc", "per_page": 50},
+#             timeout=30,
+#         )
+#         if not r.ok:
+#             print(f"! {repo}: HTTP {r.status_code}", file=sys.stderr)
+#             continue
+#         for issue in r.json():
+#             if "pull_request" in issue:
+#                 continue
+#             if issue["created_at"] <= since:
+#                 continue
+#             if issue["assignees"] or skipped_label(issue["labels"]):
+#                 continue
+#             if repo_language(repo) not in LANGS:
+#                 continue
+#             alerts.append((repo, issue))
+
+#     for repo, issue in alerts[:MAX_ALERTS_PER_RUN]:
+#         notify(repo, issue)
+#         print(f"ALERT {repo}#{issue['number']} {issue['title']}")
+#     if len(alerts) > MAX_ALERTS_PER_RUN:
+#         requests.post(f"https://ntfy.sh/{NTFY_TOPIC}",
+#                       data=f"+{len(alerts) - MAX_ALERTS_PER_RUN} more new issues".encode(),
+#                       timeout=30)
+
+#     STATE.write_text(json.dumps({"last_run": run_started}))
+
 def notify(repo, issue):
     labels = ", ".join(l["name"] for l in issue["labels"]) or "no labels"
     title = f"{repo}#{issue['number']}: {issue['title']}"
-    requests.post(
+    r = requests.post(
         f"https://ntfy.sh/{NTFY_TOPIC}",
-        data=f"{labels}".encode(),
+        data=labels.encode(),
         headers={
             "Title": title.encode("ascii", "ignore").decode()[:200],
             "Click": issue["html_url"],
@@ -109,18 +171,25 @@ def notify(repo, issue):
         },
         timeout=30,
     )
+    print(f"ntfy status {r.status_code}")
 
 
 def main():
-    run_started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(timezone.utc)
+    run_started = now.strftime(FMT)
+    lookback = os.environ.get("LOOKBACK_HOURS")
 
-    if not STATE.exists():
-        # First run: just set the baseline so we don't alert on the entire backlog.
+    if lookback:
+        # Debug mode: look back N hours, don't touch state.json
+        since = (now - timedelta(hours=int(lookback))).strftime(FMT)
+    elif not STATE.exists():
         STATE.write_text(json.dumps({"last_run": run_started}))
         print("Initialised state; no alerts on first run.")
         return
-    since = json.loads(STATE.read_text())["last_run"]
+    else:
+        since = json.loads(STATE.read_text())["last_run"]
 
+    stats = Counter()
     alerts = []
     repos = cncf_repos()
     print(f"Checking {len(repos)} repos since {since}")
@@ -132,19 +201,29 @@ def main():
             timeout=30,
         )
         if not r.ok:
+            stats["http_error"] += 1
             print(f"! {repo}: HTTP {r.status_code}", file=sys.stderr)
             continue
         for issue in r.json():
             if "pull_request" in issue:
+                stats["pull_requests"] += 1
                 continue
             if issue["created_at"] <= since:
+                stats["created_before_window"] += 1
                 continue
-            if issue["assignees"] or skipped_label(issue["labels"]):
+            stats["new_issues"] += 1
+            if issue["assignees"]:
+                stats["dropped_assigned"] += 1
+                continue
+            if skipped_label(issue["labels"]):
+                stats["dropped_test_or_doc_label"] += 1
                 continue
             if repo_language(repo) not in LANGS:
+                stats["dropped_language"] += 1
                 continue
             alerts.append((repo, issue))
 
+    print("Stats:", dict(stats))
     for repo, issue in alerts[:MAX_ALERTS_PER_RUN]:
         notify(repo, issue)
         print(f"ALERT {repo}#{issue['number']} {issue['title']}")
@@ -153,8 +232,8 @@ def main():
                       data=f"+{len(alerts) - MAX_ALERTS_PER_RUN} more new issues".encode(),
                       timeout=30)
 
-    STATE.write_text(json.dumps({"last_run": run_started}))
-
+    if not lookback:
+        STATE.write_text(json.dumps({"last_run": run_started}))
 
 if __name__ == "__main__":
     main()
