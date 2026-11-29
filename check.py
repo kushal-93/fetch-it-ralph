@@ -1,0 +1,125 @@
+"""Poll CNCF project repos for new issues and push an alert for the ones worth picking up.
+
+Alert rule: new issue, open, not a PR, unassigned, no test/doc-ish label,
+and the repo's primary language is in LANGS.
+"""
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import requests
+import yaml
+
+LANDSCAPE = "https://raw.githubusercontent.com/cncf/landscape/master/landscape.yml"
+MATURITY = {"graduated", "incubating"}   # add "sandbox" for more repos
+LANGS = {"Go", "Java"}
+SKIP_WORDS = {"test", "tests", "testing", "doc", "docs", "documentation"}
+MAX_ALERTS_PER_RUN = 10
+STATE = Path("state.json")
+
+GH = requests.Session()
+GH.headers.update({
+    "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+    "Accept": "application/vnd.github+json",
+})
+NTFY_TOPIC = os.environ["NTFY_TOPIC"]
+
+
+def cncf_repos():
+    text = requests.get(LANDSCAPE, timeout=120).text
+    data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    repos = set()
+    for cat in data["landscape"]:
+        for sub in cat.get("subcategories", []):
+            for item in sub.get("items", []):
+                if item.get("project") not in MATURITY:
+                    continue
+                m = re.match(r"https://github\.com/([^/]+/[^/]+?)/?$", item.get("repo_url", ""))
+                if m:
+                    repos.add(m.group(1))
+    return sorted(repos)
+
+
+def skipped_label(labels):
+    for lab in labels:
+        words = set(re.split(r"[^a-z]+", lab["name"].lower()))
+        if words & SKIP_WORDS:
+            return True
+    return False
+
+
+_lang_cache = {}
+
+
+def repo_language(repo):
+    if repo not in _lang_cache:
+        r = GH.get(f"https://api.github.com/repos/{repo}", timeout=30)
+        _lang_cache[repo] = r.json().get("language") if r.ok else None
+    return _lang_cache[repo]
+
+
+def notify(repo, issue):
+    labels = ", ".join(l["name"] for l in issue["labels"]) or "no labels"
+    title = f"{repo}#{issue['number']}: {issue['title']}"
+    requests.post(
+        f"https://ntfy.sh/{NTFY_TOPIC}",
+        data=f"{labels}".encode(),
+        headers={
+            "Title": title.encode("ascii", "ignore").decode()[:200],
+            "Click": issue["html_url"],
+            "Tags": "bell",
+        },
+        timeout=30,
+    )
+
+
+def main():
+    run_started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if not STATE.exists():
+        # First run: just set the baseline so we don't alert on the entire backlog.
+        STATE.write_text(json.dumps({"last_run": run_started}))
+        print("Initialised state; no alerts on first run.")
+        return
+    since = json.loads(STATE.read_text())["last_run"]
+
+    alerts = []
+    repos = cncf_repos()
+    print(f"Checking {len(repos)} repos since {since}")
+    for repo in repos:
+        r = GH.get(
+            f"https://api.github.com/repos/{repo}/issues",
+            params={"state": "open", "since": since, "sort": "created",
+                    "direction": "desc", "per_page": 50},
+            timeout=30,
+        )
+        if not r.ok:
+            print(f"! {repo}: HTTP {r.status_code}", file=sys.stderr)
+            continue
+        for issue in r.json():
+            if "pull_request" in issue:
+                continue
+            if issue["created_at"] <= since:
+                continue
+            if issue["assignees"] or skipped_label(issue["labels"]):
+                continue
+            if repo_language(repo) not in LANGS:
+                continue
+            alerts.append((repo, issue))
+
+    for repo, issue in alerts[:MAX_ALERTS_PER_RUN]:
+        notify(repo, issue)
+        print(f"ALERT {repo}#{issue['number']} {issue['title']}")
+    if len(alerts) > MAX_ALERTS_PER_RUN:
+        requests.post(f"https://ntfy.sh/{NTFY_TOPIC}",
+                      data=f"+{len(alerts) - MAX_ALERTS_PER_RUN} more new issues".encode(),
+                      timeout=30)
+
+    STATE.write_text(json.dumps({"last_run": run_started}))
+
+
+if __name__ == "__main__":
+    main()
