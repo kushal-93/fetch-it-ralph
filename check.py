@@ -223,14 +223,33 @@ def main():
                 continue
             alerts.append((repo, issue))
 
+    # print("Stats:", dict(stats))
+    # for repo, issue in alerts[:MAX_ALERTS_PER_RUN]:
+    #     notify(repo, issue)
+    #     print(f"ALERT {repo}#{issue['number']} {issue['title']}")
+    # if len(alerts) > MAX_ALERTS_PER_RUN:
+    #     requests.post(f"https://ntfy.sh/{NTFY_TOPIC}",
+    #                   data=f"+{len(alerts) - MAX_ALERTS_PER_RUN} more new issues".encode(),
+    #                   timeout=30)
+
     print("Stats:", dict(stats))
-    for repo, issue in alerts[:MAX_ALERTS_PER_RUN]:
-        notify(repo, issue)
-        print(f"ALERT {repo}#{issue['number']} {issue['title']}")
-    if len(alerts) > MAX_ALERTS_PER_RUN:
-        requests.post(f"https://ntfy.sh/{NTFY_TOPIC}",
-                      data=f"+{len(alerts) - MAX_ALERTS_PER_RUN} more new issues".encode(),
-                      timeout=30)
+
+    if alerts:
+        for repo, issue in alerts[:MAX_ALERTS_PER_RUN]:
+            notify(repo, issue)
+            print(f"ALERT {repo}#{issue['number']} {issue['title']}")
+        if len(alerts) > MAX_ALERTS_PER_RUN:
+            requests.post(f"https://ntfy.sh/{NTFY_TOPIC}",
+                          data=f"+{len(alerts) - MAX_ALERTS_PER_RUN} more new issues".encode(),
+                          timeout=30)
+    else:
+        r = requests.post(
+            f"https://ntfy.sh/{NTFY_TOPIC}",
+            data=f"Checked {len(repos)} repos since {since}. New issues: {stats['new_issues']}, matching: 0.".encode(),
+            headers={"Title": "Issue check ran: 0 results", "Tags": "zzz", "Priority": "low"},
+            timeout=30,
+        )
+        print(f"ntfy heartbeat status {r.status_code}")
 
     if not lookback:
         STATE.write_text(json.dumps({"last_run": run_started}))
