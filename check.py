@@ -72,11 +72,11 @@ def cncf_repos():
                     skipped.append(f"{name} ({maturity}): repo_url={item.get('repo_url')}")
 
     print(f"=== {len(repos)} repos being checked ===")
-    for repo, (name, maturity) in sorted(repos.items(), key=lambda kv: (kv[1][1], kv[1][0] or "")):
-        print(f"{maturity:<11} {name}  ->  {repo}")
-    print(f"=== {len(skipped)} projects skipped (no usable GitHub repo_url) ===")
-    for line in skipped:
-        print(line)
+    # for repo, (name, maturity) in sorted(repos.items(), key=lambda kv: (kv[1][1], kv[1][0] or "")):
+    #     print(f"{maturity:<11} {name}  ->  {repo}")
+    # print(f"=== {len(skipped)} projects skipped (no usable GitHub repo_url) ===")
+    # for line in skipped:
+    #     print(line)
 
     return sorted(repos)
 
