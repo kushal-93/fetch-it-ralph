@@ -1,9 +1,9 @@
 name: check-issues
 
-on:
-  schedule:
-    - cron: "7 * * * *"      # hourly; GitHub may delay it by a few minutes
-  workflow_dispatch: {}       # lets you run it manually from the Actions tab
+  on:
+    schedule:
+      - cron: "7,22,37,52 * * * *"      # hourly; GitHub may delay it by a few minutes
+    workflow_dispatch: {}       # lets you run it manually from the Actions tab
 
 permissions:
   contents: write             # needed to commit state.json
